@@ -153,7 +153,7 @@ The release pays the announcement the verdict names and records its sha256 and s
 | Exit code | Ending | What happened |
 | --- | --- | --- |
 | 0 | pass | every check ran and passed; with `--yes` the release was sent |
-| 1 | fail | the work was shown to fall short of the spec; the verdict is written and nothing is paid |
+| 1 | fail | the work was shown to fall short of the spec, or a `judge-diff` block failed its patch as [Guard the tests](#guard-the-tests) says; the verdict is written and nothing is paid |
 | 2 | usage | the command line is wrong, a file it names is missing or unreadable, or `--verdict` cannot be written or names a directory, pipe or device; nothing was judged |
 | 75 | infra | the check could not finish for a cause the work cannot be blamed for, such as Docker down or a timeout, or a failure that passes: the RPC node rate-limited, answered a server error other than 501 or 505, dropped the connection or did not answer in time, or the spec url cannot be read for now; nothing was signed, so run it again |
 | 76 | sent | the check passed and the release was handed to the RPC node, but the send was not confirmed, or the verdict could not be written after it landed; read the intent the message names before judging it again |
@@ -276,6 +276,57 @@ The pinned `timeout` deliberately counts wall-clock time, not CPU time, so other
 `judge` refuses a spec whose block has an unknown or repeated field, a bad value, a second `judge-run` block, a `judge-cases` block beside it, or a fence that names `judge-run` or `judge-cases` anywhere but on a plain top-level line, such as indented, behind `>` or a list marker, with `~~~`, or inside another fenced block.
 
 `solive_get_spec` and `intent-engine spec` show the pinned check as `judge_run`, or why the block is refused. `solive_wallet_escrow`, `solive_wallet_escrow_plan`, `solive_wallet_seal_spec`, `create attested` and `seal` refuse such a spec before anything is sent.
+
+## Guard the tests
+
+A passing check proves little when the delivery edited the tests that run in it. A hirer whose work is a code change adds one block fenced as `judge-diff`, and the judge reads the delivered patch before it runs anything and lists every change in it that weakens a test:
+
+````markdown
+```judge-diff
+{"tests": ["packages/*/test/**", "tests/**/*.py"], "fixtures": ["tests/fixtures/**"], "allow": ["tests/legacy/**"], "on_weakening": "fail"}
+```
+````
+
+`tests` names the test files, `fixtures` the files the work must not change and `allow` the files where removals are intended, each as a list of globs; only `tests` is required. A glob matches a path in the repository segment by segment: `*` within one segment, `**` across any number of them, `?`, `[a-z]`, `[!a]` and `{a,b}`.
+
+The work is then one `git format-patch` file, or a directory that holds exactly one. The judge reads it as text and never applies or runs it to do so.
+
+| Code | What the patch changed |
+| --- | --- |
+| `assertion_removed` | an assertion in a test file removed or commented out, with no assertion added in its place in the same hunk |
+| `assertion_weakened` | an assertion replaced in the same hunk only by one of a lower tier, such as `toBe(1)` by `toBeGreaterThan(0)` |
+| `tolerance_widened` | a tolerance made looser: `toBeCloseTo` digits, `approx` `rel` or `abs`, `isclose`, `assertAlmostEqual`, `assert_allclose`, the `epsilon` of the Rust `approx` macros, or the bound of an `abs()` comparison |
+| `timeout_raised` | a test, suite or wait timeout raised, or one removed so the test may run longer |
+| `test_skipped` | `.skip`, `.only`, `.todo`, `skipIf`, `xit`, `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip` or another skip marker added |
+| `test_deleted` | a test file deleted or moved out of `tests`, or a test case removed |
+| `expectation_changed` | an expected literal in an assertion changed; information only, it never fails the work by itself |
+| `fixture_changed` | a file under `fixtures` added, changed, renamed or deleted |
+
+The rules read JavaScript and TypeScript tests for vitest, jest and node:test, Rust tests and Python tests for pytest and unittest. `packages/cli/src/diff-rules.ts` names every pattern and the tiers of assertion strength, strongest first:
+
+- vitest and jest: `toStrictEqual`, `toEqual`, `toBe`, `toBeCloseTo`, `toThrow` with an argument; then `toMatchObject`, `toContain`, `toHaveLength`, `toBeGreaterThan`, `toBeLessThan`, `toMatch`, `toThrow()`; then `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeInstanceOf` and every `.not` matcher.
+- node:test: `assert.strictEqual`, `assert.deepStrictEqual`; then `assert.equal`, `assert.deepEqual`, `assert.match`; then `assert.ok`, `assert(...)` and the `not` forms.
+- Rust: `assert_eq!`, `assert_ne!`; then `assert!`; then `debug_assert!`, which release builds skip.
+- Python: `assertEqual`, `assertAlmostEqual`, `assert a == b`; then `assertIn`, `assertGreater`, `assert a < b`; then `assertIsNotNone`, `assertTrue` and a bare `assert x`.
+
+A swap within a tier or to a stronger tier is no finding. A test file in another language gets only `test_deleted` and `fixture_changed`.
+
+The hirer chooses what a finding does. `"on_weakening": "report"`, the default, keeps the outcome of the check and reports the findings beside it. `"fail"` fails the work, before its check runs, on the first finding outside `allow` that is not `expectation_changed`.
+
+The verdict's `diff` holds `onWeakening`, the first `MAX_FINDINGS` findings in patch order, the `total`, and the `reason` when the block decided the verdict. Each finding has a `code`, the `file`, the `line`, the `removed` and `added` lines cut short, and `allowed`. `judge`, `judge --watch`, a committee member's `judge` and `solive_wallet_judge_work` report the same findings in the same order.
+
+| Exit code | Ending | What happened | Message |
+| --- | --- | --- | --- |
+| 1 | fail | under `"fail"`, a finding outside `allow` other than `expectation_changed` | `the patch weakens the tests the spec's judge-diff block guards: <code> in <file> at line <line>` |
+| 1 | fail | the work is no patch the judge can read, holds more than `MAX_PATCH_BYTES` bytes or `MAX_PATCH_LINES` lines, or is a directory that does not hold exactly one file | `the work is not a git format-patch the spec's judge-diff block can read: <why>` |
+| 75 | infra | the judge's own patch reader failed, which is no verdict on the work | `the judge's own patch reader failed (<why>)` |
+| 78 | refused | the block has an unknown or repeated field, a bad glob, a bad `on_weakening`, a second `judge-diff` block or a `judge-cases` block beside it | `the spec's judge-diff block ...; nothing was run or paid` |
+
+`solive_wallet_judge_work` reads the patch the same way. It returns `fail` with the findings when the block fails the work, and `infra` when its reader failed. Otherwise it cannot run the work's check, so it refuses with `NoJudgeCases` and names the findings in the detail; judge such work with `judge`. It refuses a patch that is not UTF-8 text, which `judge` reads.
+
+`solive_get_spec` and `intent-engine spec` show the block as `judge_diff`, or why it is refused as `judge_diff_refused`. `solive_wallet_escrow`, `solive_wallet_escrow_plan`, `solive_wallet_seal_spec`, `create attested` and `seal` refuse a malformed block before anything is sent.
+
+The rules match lines, not meaning. A tolerance moved into a named constant, or an assertion swapped for another of the same strength, passes unseen. Pair the block with a [signed review](review.md) when that matters.
 
 ## Judge without Docker
 

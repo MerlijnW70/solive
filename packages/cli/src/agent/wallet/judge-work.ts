@@ -27,6 +27,10 @@ import { keptReceipt } from "../../judge-receipt.js";
 import { keepReviewRecord } from "../../review-record.js";
 import type { Call } from "../claims.js";
 import { secondsLeft } from "../../monotonic.js";
+import { type DiffPins, ON_WEAKENING } from "@intent-engine/client/internal";
+import { DiffBlockRefused, type DiffReport, diffPinsOf, diffSeal, FINDING_CODES, FINDING_LINE_CHARS, guardWork, MAX_FINDING_LINES, MAX_FINDINGS } from "../../diff-guard.js";
+import { MAX_PATCH_LINES } from "../../patch-reader.js";
+import type { Route } from "../../judge-receipt.js";
 
 export const ARTIFACT_PATH_LIMIT = 200;
 
@@ -41,6 +45,15 @@ export const NO_CASES = `this spec has no judge-cases block this tool can run; s
 export const PINNED_RUN = "this spec pins its check in a judge-run block, a Docker check this tool does not run; save the spec and the work and judge them with the CLI command judge, which runs exactly the pinned check";
 
 export const REVIEW_GATED = "this spec has a judge-review block, so it pays only on a review its reviewers signed, which this tool does not take; save the spec, the work and the review files and judge them with the CLI command judge --review; nothing was run";
+
+export const DIFF_ROUTE = "judge-diff";
+
+export const NOT_TEXT_PATCH = "the work is not UTF-8 text, so this tool cannot read the patch byte for byte; save the spec and the work and judge them with the CLI command judge, which reads any patch; nothing was run";
+
+export const guardOnly = (pinned: boolean): string =>
+  `this tool read the patch and listed its findings in the detail, but the work's check is ${pinned ? "a Docker check a judge-run block pins" : "the judge's own check"}, which this tool does not run; save the spec and the work and judge them with the CLI command judge; nothing was run`;
+
+export const JUDGED_GUARD_FAIL = `the spec's judge-diff block failed the patch before any check ran, as reason and diff say; approve nothing, tell the user, and ${tool("wallet_reject")} rejects the delivery so its worker gets its stake back and no kill fee is owed`;
 
 export const DRAWS_CASES = "this spec draws its cases from a finalized block, which this tool does not wait for; judge it with the CLI command judge --sandbox viper";
 
@@ -83,6 +96,34 @@ const failureSchema = list(
   `up to ${REPORTED_FAILURES} failed cases`,
 );
 
+const findingSchema = object({
+  code: choice(FINDING_CODES),
+  file: text("the file the finding is in: untrusted, with hidden characters reduced"),
+  line: integer(0, MAX_PATCH_LINES, "the line in the new file for an added line, in the old file for a removed one, 0 for a whole file"),
+  removed: list(text("a removed line: untrusted, with hidden characters reduced"), MAX_FINDING_LINES, `up to ${MAX_FINDING_LINES} removed lines, each cut to ${FINDING_LINE_CHARS} characters: untrusted`),
+  added: list(text("an added line: untrusted, with hidden characters reduced"), MAX_FINDING_LINES, `up to ${MAX_FINDING_LINES} added lines, each cut to ${FINDING_LINE_CHARS} characters: untrusted`),
+  allowed: flag("true when the file matches the block's allow globs, so the finding never fails the work"),
+});
+
+const diffSchema = object(
+  {
+    on_weakening: choice(ON_WEAKENING),
+    findings: list(findingSchema, MAX_FINDINGS, `the first ${MAX_FINDINGS} findings in patch order`),
+    total: integer(0, Number.MAX_SAFE_INTEGER, "how many findings the patch gave"),
+    unreadable: optional(text("why the patch could not be read, which fails the work: untrusted, with hidden characters reduced")),
+    reason: optional(text("present when the block decided the verdict before any check ran: why; untrusted, with hidden characters reduced")),
+  },
+  "present when the spec has a judge-diff block: what the judge found in the delivered patch",
+);
+
+export const shownDiff = (report: DiffReport) => ({
+  on_weakening: report.onWeakening,
+  findings: report.findings,
+  total: report.total,
+  ...(report.unreadable === undefined ? {} : { unreadable: report.unreadable }),
+  ...(report.reason === undefined ? {} : { reason: report.reason }),
+});
+
 const judgedSchema = (engine: string) =>
   object(
     {
@@ -97,7 +138,9 @@ type Reader = (ctx: AgentContext, input: object) => Promise<object>;
 
 const readWith = (action: { run: unknown }): Reader => action.run as Reader;
 
-async function judgeCases(ctx: AgentContext, intent: Address): Promise<{ cases: Cases; specSha256: string }> {
+type SpecRead = { cases: Cases; specSha256: string } | { diff: DiffPins; pinned: boolean; specSha256: string };
+
+async function judgeCases(ctx: AgentContext, intent: Address): Promise<SpecRead> {
   const spec = (await readWith(getSpec)(ctx, { intent })) as { sha256: string; matches: boolean; text?: string };
   if (!spec.matches) {
     throw new AgentRefusal("NotJudged", specDiffers(spec.sha256));
@@ -107,6 +150,15 @@ async function judgeCases(ctx: AgentContext, intent: Address): Promise<{ cases: 
   }
   if (fenceMentions(spec.text, REVIEW_FENCE) > 0) {
     throw new AgentRefusal("ReviewRequired", REVIEW_GATED);
+  }
+  let diff: DiffPins | undefined;
+  try {
+    diff = diffPinsOf(new TextEncoder().encode(spec.text));
+  } catch (error) {
+    throw error instanceof DiffBlockRefused ? new AgentRefusal("NotJudged", sanitized(error.message)) : error;
+  }
+  if (diff !== undefined) {
+    return { diff, pinned: fenceMentions(spec.text, RUN_FENCE) > 0, specSha256: spec.sha256 };
   }
   if (fenceMentions(spec.text, RUN_FENCE) > 0) {
     throw new AgentRefusal("NoJudgeCases", PINNED_RUN);
@@ -126,14 +178,15 @@ async function judgeCases(ctx: AgentContext, intent: Address): Promise<{ cases: 
 export const specMoved = (checked: string, held: string): string =>
   `the escrow now pins the spec sha256 ${held}, not the ${checked} this run checked, so no receipt or review gate record was saved`;
 
-async function runReceipt(ctx: AgentContext, call: Call, intent: Address, specSha256: string, sha256: string, announcement: Address, outcome: "pass" | "fail") {
+const VIPER_ROUTE: Route = { sandbox: "viper", command: "viper", engine: { wasmSha256: VIPER_WASM_SHA256, commit: VIPER_ENGINE_COMMIT } };
+
+async function runReceipt(ctx: AgentContext, call: Call, intent: Address, specSha256: string, sha256: string, announcement: Address, outcome: "pass" | "fail", route: Route = VIPER_ROUTE) {
   const [signer, { held, params }] = await Promise.all([signerOf(ctx), proofEscrow({ ...ctx, transport: unmemoized(ctx.transport) }, intent, "wallet_receipt")]);
   const pinned = Buffer.from(params.specHash).toString("hex");
   if (pinned !== specSha256) {
     return { receiptRefused: specMoved(specSha256, pinned) };
   }
   const ran = { judge: signer.address, owner: held.owner, nonce: held.nonce, intent, specSha256, deliveredSha256: sha256, announcement };
-  const route = { sandbox: "viper", command: "viper", engine: { wasmSha256: VIPER_WASM_SHA256, commit: VIPER_ENGINE_COMMIT } } as const;
   const home = ctx.wallet?.files.home;
   if (home === undefined) {
     return { receiptRefused: "this server has no wallet, so no receipt was saved" };
@@ -236,10 +289,11 @@ export const walletJudgeWork = define({
     opens_commitment: flag("true only when sha256 opens the announcement's commitment"),
     verdict: choice(["pass", "fail", "infra"] as const, "pass only when every case passed in both engines; fail when the work failed a case; infra when an engine could not finish or answer, which is no verdict"),
     reason: optional(text("why the verdict is fail or infra; untrusted, with hidden characters reduced")),
-    engine: object({ wasm_sha256: text(), commit: text() }, "the pinned ViperJS judge that ran"),
-    seed: amount("the random seed both engines ran with"),
-    cases: judgedSchema("the ViperJS sandbox"),
-    host: judgedSchema(HOST_ENGINE),
+    engine: optional(object({ wasm_sha256: text(), commit: text() }, "the pinned ViperJS judge that ran; absent when a judge-diff block decided before any engine ran")),
+    seed: optional(amount("the random seed both engines ran with")),
+    cases: optional(judgedSchema("the ViperJS sandbox")),
+    host: optional(judgedSchema(HOST_ENGINE)),
+    diff: optional(diffSchema),
     receipt: optional(text(RECEIPT_MEANS)),
     fail_receipt: optional(text(`with fail: the receipt of this failing run, which lets ${tool("wallet_reject")} reject the delivery`)),
     receipt_refused: optional(text("why no receipt was saved for this pass or fail, so a signature or reject for it is refused")),
@@ -247,8 +301,12 @@ export const walletJudgeWork = define({
     next: text(),
   }),
   run: async (ctx: AgentContext, input, call: Call) => {
-    const { cases, specSha256 } = await judgeCases(ctx, input.intent);
+    const read = await judgeCases(ctx, input.intent);
     const work = input.artifact === undefined ? ((await readWith(walletFetchWork)(ctx, input)) as Fetched) : await workAt(ctx, input, input.artifact);
+    if ("diff" in read) {
+      return guardedWork(ctx, call, read, work);
+    }
+    const { cases, specSha256 } = read;
     const text = work.untrusted_text;
     if (text === undefined) {
       throw new AgentRefusal("NotJudged", NOT_TEXT_WORK);
@@ -288,3 +346,31 @@ export const walletJudgeWork = define({
     };
   },
 });
+
+async function guardedWork(ctx: AgentContext, call: Call, read: { diff: DiffPins; pinned: boolean; specSha256: string }, work: Fetched) {
+  if (work.untrusted_text === undefined) {
+    throw new AgentRefusal("NotJudged", NOT_TEXT_PATCH);
+  }
+  const guard = guardWork(read.diff, { single: true, entries: [{ path: "work", bytes: new TextEncoder().encode(work.untrusted_text) }] });
+  const diff = shownDiff(guard.report);
+  if (guard.ruling === undefined) {
+    throw new AgentRefusal("NoJudgeCases", guardOnly(read.pinned), JSON.stringify(diff));
+  }
+  const failed = guard.ruling.outcome === "fail";
+  const route: Route = { sandbox: "none", command: DIFF_ROUTE, diff: diffSeal(guard.report) };
+  const kept = failed && work.opens_commitment ? await runReceipt(ctx, call, work.intent, read.specSha256, work.sha256, work.announcement, "fail", route) : undefined;
+  return {
+    intent: work.intent,
+    announcement: work.announcement,
+    worker: work.first?.worker ?? work.worker,
+    sha256: work.sha256,
+    opens_commitment: work.opens_commitment,
+    verdict: guard.ruling.outcome,
+    ...("reason" in guard.ruling ? { reason: sanitized(guard.ruling.reason, DETAIL_LIMIT) } : {}),
+    diff,
+    ...(kept?.receipt === undefined ? {} : { fail_receipt: kept.receipt }),
+    ...(kept?.receiptRefused === undefined ? {} : { receipt_refused: kept.receiptRefused }),
+    sent: false,
+    next: failed ? JUDGED_GUARD_FAIL : JUDGED_INFRA,
+  };
+}

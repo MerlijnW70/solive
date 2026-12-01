@@ -11,6 +11,7 @@ import { type Announced, DeliveryUnfit, DeliveryUnreadable, type Fetched, fetchD
 import { infraSkipped, type InterruptSignal, JudgeDeferred, JudgeInfraError, JudgeInterrupted, JudgeRefused, JudgeUnreadable, unreadableSkipped } from "./judge-errors.js";
 import { escrowFor, historyRefused, judge, type JudgeCommand, judgeOpeners, pinnedSpec, type Verdict } from "./judge.js";
 import { reviewGate } from "./review.js";
+import { diffPinsOf } from "./diff-guard.js";
 import { messageSigner } from "./ledger-keys.js";
 import { rpcFailed } from "./rpc-failure.js";
 import { nodeHostHeld } from "./node-judge.js";
@@ -138,6 +139,7 @@ export async function watchJudge(command: JudgeCommand, interval: number, runtim
   }
   const specBytes = await pinnedSpec(command.spec, address, specHash);
   reviewGate(specBytes, command.reviews);
+  diffPinsOf(specBytes);
   const plan = runPlan(specBytes, command);
   if (plan.pinned !== undefined) {
     await checkFilesOf(command.check, plan);

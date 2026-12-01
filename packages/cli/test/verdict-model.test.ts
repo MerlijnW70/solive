@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR, SolanaError } from "@solana/kit";
 import { EXIT_REFUSED, EXIT_RETRY, EXIT_SENT, JudgeInfraError, JudgeInterrupted, JudgeRefused, JudgeUnreadable, oomInfra, oomInfraUnpinned, ReleaseUncertain, SIGNAL_EXIT, timedOutInfra } from "../src/judge-errors.js";
 import {
+  guardOutcome,
   type CaseEnd,
   caseFilledChosen,
   caseFilledPinned,
@@ -55,6 +56,7 @@ import { EXIT_FAILED, EXIT_USAGE, exitOfError } from "../src/main.js";
 import { UsageError } from "../src/args.js";
 import { memoryUnlocked } from "../src/node-judge.js";
 import { ROOT } from "./judge-kit.js";
+import { DiffBlockRefused } from "../src/diff-guard.js";
 
 const LIMITS = { seconds: 30, memory: "512m" };
 const ran = (exitCode: number, more: Partial<ContainerState> = {}): ContainerState => ({ started: true, exitCode, oomKilled: false, error: "", ...more });
@@ -436,6 +438,10 @@ const OUTCOME_ROWS: Record<string, Ruling | Refusal> = {
   "an engine ends non-zero, writes no readable verdict, answers the wrong number of cases, or reports a fault of its own (`engine`)": engineOutcome(ENGINE, { total: 2, passed: 1, faults: 1 }),
   "every engine that ran answered every case": engineOutcome(ENGINE, { total: 2, passed: 2 }),
   "one engine fails a case while another is infra": combine([infra("late") as Ruling, engineOutcome(ENGINE, { total: 2, passed: 1 })]),
+  "a `judge-diff` block says `\"fail\"` and the delivered patch holds a finding outside `allow` other than `expectation_changed`; no check runs": guardOutcome({ onWeakening: "fail", findings: [{ code: "assertion_removed", file: "test/a.test.ts", line: 1, allowed: false }] }) as Ruling,
+  "a `judge-diff` block, under either policy, and the work is no patch the reader can read, holds more than `MAX_PATCH_BYTES` bytes or `MAX_PATCH_LINES` lines, or is a directory that does not hold exactly one file; no check runs": guardOutcome({ unreadable: "a hunk ends early" }) as Ruling,
+  "a `judge-diff` block, and the judge's own patch reader throws, a fault the work cannot cause; no check runs": guardOutcome({ fault: "reader bug" }) as Ruling,
+  "a malformed `judge-diff` block": refusedBy(new DiffBlockRefused("the spec has 2 judge-diff blocks; it may have one")),
   "the spec, the escrow, a key, the announcement or an option leaves the judge nothing it may judge, so no check runs": refusedBy(new JudgeRefused("the spec has no judge-cases block")),
   "`--plain-node` under a `judge-cases` block that pins `node_memory`, on a host whose containers do not show both out-of-memory counts, or let a case lower its out-of-memory score": refusedBy(new JudgeRefused(memoryUnlocked("512m"))),
   "the check passed, but a check of the release refuses it before it is sent: the second RPC node disagrees, or the Ledger rejects it": refusedBy(new Error("the two RPC nodes report a different genesis hash")),

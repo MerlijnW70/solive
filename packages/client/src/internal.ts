@@ -39,6 +39,8 @@ export * from "./intent-ref.js";
 export * from "./jobs.js";
 export * from "./ledger-path.js";
 export * from "./run-block.js";
+export * from "./diff-block.js";
+export * from "./diff-glob.js";
 export * from "./case-pins.js";
 export * from "./spec-blocks.js";
 export * from "./fetch-failed.js";

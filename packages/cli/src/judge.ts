@@ -4,7 +4,7 @@ import { type Address, getBase58Decoder, type Signature, type TransactionPartial
 import { type DeliveryOpener } from "@intent-engine/core";
 import { type CommitteeView, FirstOpeningRefused, isSdkError, type Transport } from "@intent-engine/client";
 import { createClient } from "@intent-engine/client/node";
-import { confirmOnBoth, deviceJudgeReady, firstOpeningIn, isDevice, messageOnly } from "@intent-engine/client/internal";
+import { confirmOnBoth, deviceJudgeReady, isDevice, messageOnly } from "@intent-engine/client/internal";
 import type { Command } from "./args.js";
 import { NOT_SENT } from "./flows.js";
 import { memberVote, type VoteFile } from "./committee-commands.js";
@@ -26,17 +26,17 @@ import { type SimulatedRelease, simulateRelease } from "./release-simulation.js"
 import { type MessageSigner, messageSigner } from "./ledger-keys.js";
 import { loadEncryptionKeys } from "./sealed-commands.js";
 import { type Beacon, drawBeacon, type DrawJudged, judgeDraw } from "./draw.js";
-import { RESAVED, resavedFrom } from "./resaved.js";
 import { type Cases, casesOf, casePinsRead, judgeViper, type Judged as CasesJudged, pinnedWasm, runOf, VIPER_ENGINE_COMMIT, VIPER_WASM_SHA256 } from "./viper.js";
 import { keptReceipt, routeOfPlan } from "./judge-receipt.js";
 import { secondsLeft } from "./monotonic.js";
 import { type Reviewed, reviewedBy, reviewFailed, reviewGate, reviewsOf } from "./review.js";
 import { keepReviewRecord, type Recorded, type SpecRecord } from "./review-record.js";
 import { readReviewBlock } from "./review-block.js";
-import { escrowFor, pinnedSpec } from "./judge-escrow.js";
+import { escrowFor, pinnedSpec, resavedWork } from "./judge-escrow.js";
+import { type DiffReport, diffPinsOf, diffSeal, type GuardRun, guardWork } from "./diff-guard.js";
 import { openingAfterWait, waitedRefusal } from "./judge-wait.js";
 
-export { escrowFor, pinnedSpec } from "./judge-escrow.js";
+export { escrowFor, pinnedSpec, workResaved } from "./judge-escrow.js";
 export { EXIT_RETRY, type InterruptSignal, JudgeDeferred, JudgeInfraError, JudgeInterrupted, JudgeRefused, mayHaveLanded, notSent, SIGNAL_EXIT } from "./judge-errors.js";
 export { artifactSha256, CHECK_COPY, CLEANUP_RETRIES, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_FILES, removeCopy, SKIPPED, SPEC_COPY } from "./artifact.js";
 export {
@@ -93,6 +93,7 @@ export type Verdict = {
   cleanup?: string;
   receiptRefused?: string;
   review?: Reviewed;
+  diff?: DiffReport;
 };
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
@@ -145,22 +146,6 @@ export const resultOutside = (result: bigint, intent: Address, min: bigint, max:
 
 const haltedBy = (stop: AbortSignal | undefined): InterruptSignal | undefined => (stop?.aborted !== true ? undefined : stop.reason === "SIGTERM" ? "SIGTERM" : "SIGINT");
 
-export const workResaved = (artifact: string, sha256: string, announced: string): string =>
-  `--artifact ${artifact} has sha256 ${sha256}, but the work announced has sha256 ${announced}: ${RESAVED}; nothing was run or paid`;
-
-async function resavedWork(transport: Transport, intent: Address, read: Artifact, keypair: DeliveryOpener[], artifact: string): Promise<void> {
-  const [entry] = read.entries;
-  if (!read.single || entry === undefined) {
-    return;
-  }
-  for (const sha256 of resavedFrom(entry.bytes)) {
-    const { opening } = await firstOpeningIn(transport, { intent, sha256, keypair });
-    if (!isSdkError(opening, "first-opening-refused")) {
-      throw new JudgeRefused(workResaved(artifact, read.sha256, sha256));
-    }
-  }
-}
-
 function recordedReview(spec: Uint8Array): Recorded {
   const read = readReviewBlock(spec);
   return "problem" in read ? { problem: read.problem } : (read.pins ?? null);
@@ -202,10 +187,12 @@ export async function judge(command: JudgeCommand, runtime: Runtime, transport: 
   const specBytes = await pinnedSpec(command.spec, address, specHash);
   await keptGate(runtime.home, { cluster: await transport.genesisHash(), intent: address, specSha256: specHash, review: recordedReview(specBytes) });
   const gate = reviewGate(specBytes, command.reviews);
+  const diffPins = diffPinsOf(specBytes);
   const plan = runPlan(specBytes, command);
   const viper = plan.sandbox.kind === "viper" ? { cases: casesOf(specBytes), wasm: await pinnedWasm() } : undefined;
   const artifact = resolve(command.artifact);
   const read = await readArtifact(artifact);
+  const guard = diffPins === undefined ? undefined : guardWork(diffPins, read);
   if (viper !== undefined && !read.single) {
     throw new JudgeRefused(`--sandbox viper judges one module file, and --artifact ${command.artifact} is a directory; nothing was run or paid`);
   }
@@ -267,6 +254,7 @@ export async function judge(command: JudgeCommand, runtime: Runtime, transport: 
       skipped: skippedLines(opening),
       home: runtime.home,
       review,
+      guard,
     };
     return await checkAndSettle(command, transport, signer, signals, judged);
   } finally {
@@ -358,6 +346,7 @@ type Judged = {
   skipped: SkippedLine[];
   home: string;
   review: Reviewed | undefined;
+  guard: GuardRun | undefined;
 };
 
 async function checkAndSettle(
@@ -365,7 +354,7 @@ async function checkAndSettle(
   transport: Transport,
   signer: MessageSigner,
   signals: HeldSignals,
-  { address, attestor, committee, specHash, plan, sha256, salt, announcement, seq, payTo, result, read, specBytes, check: checkFiles, viper, beacon, confirm, keypair, feePayer, skipped, home, review }: Judged,
+  { address, attestor, committee, specHash, plan, sha256, salt, announcement, seq, payTo, result, read, specBytes, check: checkFiles, viper, beacon, confirm, keypair, feePayer, skipped, home, review, guard }: Judged,
 ): Promise<Verdict> {
   const { sandbox } = plan;
   let check: Check = { exitCode: null, timedOut: false };
@@ -378,6 +367,8 @@ async function checkAndSettle(
   const plainNode = sandbox.kind === "viper" ? sandbox.node : undefined;
   if (review?.verdict === "fail") {
     ruled = { outcome: "fail", reason: reviewFailed(review) };
+  } else if (guard?.ruling !== undefined) {
+    ruled = guard.ruling;
   } else if (viper !== undefined) {
     const [entry] = read.entries;
     const module = entry?.bytes ?? new Uint8Array();
@@ -413,7 +404,7 @@ async function checkAndSettle(
   if (passed && confirm !== undefined) {
     await confirmOnBoth(transport, confirm, { intent: address, attestor, sha256, payees: [payTo], keypair });
   }
-  const route = { ...routeOfPlan(plan), ...(review === undefined ? {} : { review: { sha256: review.sha256, signers: review.signers } }) };
+  const route = { ...routeOfPlan(plan), ...(review === undefined ? {} : { review: { sha256: review.sha256, signers: review.signers } }), ...(guard === undefined ? {} : { diff: diffSeal(guard.report) }) };
   const ran = { judge: signer.address, owner: command.owner, nonce: command.nonce, intent: address, specSha256: specHash, deliveredSha256: sha256, announcement, route };
   const kept = passed || outcome === "fail" ? await keptReceipt(home, { ...ran, outcome: passed ? "pass" : "fail", cluster: await transport.genesisHash() }) : undefined;
   let signature: Signature | null = null;
@@ -478,6 +469,7 @@ async function checkAndSettle(
     ...(cleanup !== undefined ? { cleanup } : {}),
     ...(skipped.length === 0 ? {} : { skipped }),
     ...(review === undefined ? {} : { review }),
+    ...(guard === undefined ? {} : { diff: guard.report }),
   };
   const written = command.verdict;
   if (written !== undefined) {

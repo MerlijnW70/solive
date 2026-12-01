@@ -67,6 +67,10 @@ A refusal stays a refusal unless nothing but the work can cause it and every eng
 | an engine ends non-zero, writes no readable verdict, answers the wrong number of cases, or reports a fault of its own (`engine`) | infra | 75 | no |
 | every engine that ran answered every case | pass | 0 | yes |
 | one engine fails a case while another is infra | fail | 1 | no |
+| a `judge-diff` block says `"fail"` and the delivered patch holds a finding outside `allow` other than `expectation_changed`; no check runs | fail | 1 | no |
+| a `judge-diff` block, under either policy, and the work is no patch the reader can read, holds more than `MAX_PATCH_BYTES` bytes or `MAX_PATCH_LINES` lines, or is a directory that does not hold exactly one file; no check runs | fail | 1 | no |
+| a `judge-diff` block, and the judge's own patch reader throws, a fault the work cannot cause; no check runs | infra | 75 | no |
+| a malformed `judge-diff` block | refused | 78 | no |
 | the spec, the escrow, a key, the announcement or an option leaves the judge nothing it may judge, so no check runs | refused | 78 | no |
 | `--plain-node` under a `judge-cases` block that pins `node_memory`, on a host whose containers do not show both out-of-memory counts, or let a case lower its out-of-memory score | refused | 78 | no |
 | the check passed, but a check of the release refuses it before it is sent: the second RPC node disagrees, or the Ledger rejects it | refused | 78 | no |
@@ -97,6 +101,16 @@ The options it handles: `--sandbox`, `--plain-node` and `--i-trust-this-work` al
 `RUN_OVERHEAD_SECONDS` equals `DOCKER_ASK_SECONDS`, the time `judge` already gives Docker to answer one request, since creating and starting the container is one. Under a block `judge` times the check on its own monotonic clock, never with Docker's `StartedAt` and `FinishedAt`, which come from the Docker daemon's clock and can jump, so they may count a run shorter than it was. It asks Docker for the container's status every `STATUS_POLL_MS` from `packages/cli/src/container-check.ts`; once it sees the container running, it asks again the pinned `timeout` later, and a container still running then has run at least that long, so it is stopped and fails. The latest moment it saw the container still waiting to start bounds the start, so a container that ended less than the pinned `timeout` after it is judged by its exit code. Any other ended container is infra, as is one stopped at `--timeout` before it was seen running that long; a pinned-memory kill fails whatever the clock says.
 
 `check_sha256` is `manifestSha256`, the encoding of a work directory, over the check files as they are mounted: each by its path under `/judge/check`, which starts with the name of the file or directory `--check` names, skipping `.git`, `node_modules` and `target`. A symbolic link or other special entry is refused. The judge mounts the bytes it hashed, every file executable, so the hash fixes what the check sees. The verdict records the block as `judgeRun`, beside `command` and `image`.
+
+## Guarded tests
+
+A spec's `judge-diff` block, described in [Judge work](../judge.md#guard-the-tests), is read by `readDiffBlock` in `packages/client/src/diff-block.ts`, with the same block reader and refusals as `judge-run`; its globs compile in `packages/client/src/diff-glob.ts`, which matches a path segment by segment with a table over the segments, so no glob backtracks. `publishSpec`, `runProblem` and `runRead` in `packages/cli/src/judge-run.ts` call it, so every spec and escrow tool refuses a bad block.
+
+`readPatch` in `packages/cli/src/patch-reader.ts` reads the patch in one pass over its lines and never applies it: each `From <sha>` header starts a commit; a `diff --git` line, or a `---` line followed by `+++` and `@@ -` as `git apply` also takes it, starts a file; renames, copies, modes, `GIT binary patch` data, `Binary files` lines, C-quoted names and `\ No newline at end of file` are read; every hunk must hold the lines its header counts. Anything else inside a file diff makes the patch unreadable, a fail of the work. `MAX_PATCH_BYTES`, `MAX_PATCH_LINES` and `MAX_PATCH_FILES` bound its time and memory.
+
+`hunkFindings` in `packages/cli/src/diff-guard.ts` compares the removed and added code lines of each hunk of a test file, comments left out: a line removed and added again unchanged has moved; a removed and an added line of the same shape, with literals and tolerance or timeout values masked, are one changed line, whose values `diff-rules.ts` compares for `tolerance_widened`, `timeout_raised` and `expectation_changed`; a remaining removed assertion needs a remaining added one of at least its tier, from `JS_MATCHER_TIERS`, `NODE_ASSERT_TIERS`, `RUST_MACRO_TIERS` and `PYTHON_TIERS`; with only a lower one left it is `assertion_weakened`, with none `assertion_removed`; skip markers and test openers are counted. Findings keep the patch order, sorted by line within a hunk, so every route reports them alike.
+
+`guardOutcome` in `packages/cli/src/verdict-model.ts` decides: a reader fault is infra, an unreadable patch a fail, and under `"fail"` the first finding outside `allow` that is not `expectation_changed` a fail. `judge` runs it once the work is read, before any check, and records it in the receipt as `route.diff`: the policy, the total and the sha256 of the reported findings. A fail `solive_wallet_judge_work` decides from the block alone records the route `none` with the command `judge-diff`, since no check ran.
 
 ## Check a machine
 

@@ -346,3 +346,29 @@ export function decided(ruling: Ruling): Exclude<Outcome, { outcome: "infra" }> 
   }
   return ruling;
 }
+
+export type GuardFinding = { code: string; file: string; line: number; allowed: boolean };
+
+export type GuardFacts = { onWeakening: "report" | "fail"; findings: readonly GuardFinding[] } | { unreadable: string } | { fault: string };
+
+export const INFORMATION_ONLY = "expectation_changed";
+
+export const patchUnreadable = (why: string): string => `the work is not a git format-patch the spec's judge-diff block can read: ${why}`;
+
+export const weakened = (finding: GuardFinding): string =>
+  `the patch weakens the tests the spec's judge-diff block guards: ${finding.code} in ${finding.file} at line ${finding.line}, and the block says on_weakening "fail"`;
+
+export const guardFault = (why: string): string => `the judge's own patch reader failed (${why}), so this is no verdict on the work`;
+
+export const failingFinding = (findings: readonly GuardFinding[]): GuardFinding | undefined => findings.find((finding) => !finding.allowed && finding.code !== INFORMATION_ONLY);
+
+export function guardOutcome(facts: GuardFacts): Outcome | undefined {
+  if ("fault" in facts) {
+    return infra(guardFault(facts.fault));
+  }
+  if ("unreadable" in facts) {
+    return fail(patchUnreadable(facts.unreadable));
+  }
+  const first = facts.onWeakening === "fail" ? failingFinding(facts.findings) : undefined;
+  return first === undefined ? undefined : fail(weakened(first));
+}

@@ -1,7 +1,7 @@
 import type { Address } from "@solana/kit";
 import { isSdkError, SpecSealed, SpecUnreadable } from "@intent-engine/client";
 import { pinnedFetch } from "@intent-engine/client/node";
-import { intentAt, MAX_SPEC_BYTES, mintOf, readSpec, SPEC_FETCH_FAILED } from "@intent-engine/client/internal";
+import { intentAt, MAX_DIFF_GLOBS, MAX_SPEC_BYTES, ON_WEAKENING, mintOf, readSpec, SPEC_FETCH_FAILED } from "@intent-engine/client/internal";
 import { define, specReach, specReadOf } from "./actions.js";
 import { lastingSpecRead } from "../fetch-class.js";
 import { tool } from "./names.js";
@@ -44,6 +44,18 @@ export const judgeRunFields = {
       "present when the spec has a judge-review block: a judge pays only on a review signed by threshold of reviewers that binds this escrow, spec and work and says pay",
     ),
   ),
+  judge_diff: optional(
+    object(
+      {
+        tests: list(text("a glob of test files: untrusted, with hidden characters reduced"), MAX_DIFF_GLOBS, "the globs that name the test files the judge guards"),
+        fixtures: list(text("a glob of fixture files: untrusted, with hidden characters reduced"), MAX_DIFF_GLOBS, "the globs of files the work must not change"),
+        allow: list(text("a glob where removals are intended: untrusted, with hidden characters reduced"), MAX_DIFF_GLOBS, "the globs whose findings never fail the work"),
+        on_weakening: choice(ON_WEAKENING, "fail: a finding outside allow, other than expectation_changed, fails the work before its check runs; report: findings are only reported"),
+      },
+      "present when the spec has a judge-diff block: the work is a git format-patch, and the judge reports every change in it that weakens the tests",
+    ),
+  ),
+  judge_diff_refused: optional(text("present when the spec's judge-diff block is malformed, so no judge can run it: why; untrusted, with hidden characters reduced")),
   judge_review_refused: optional(text("present when the spec's judge-review block is malformed, so no judge can pay it: why; untrusted, with hidden characters reduced")),
   judge_run_refused: optional(text("present when the spec's judge-run block or a node_memory, node_cpus or case_ms of its judge-cases block is malformed, or a judge-run or judge-cases fence is not a plain top-level block, so no judge can run it: why; untrusted, with hidden characters reduced")),
   node_memory: optional(text("present when the spec's judge-cases block pins node_memory: the memory judge --plain-node runs each plain Node case under, where running out is a fail; absent, running out is infra: untrusted data")),
@@ -52,7 +64,7 @@ export const judgeRunFields = {
 };
 
 export const shownRunRead = (bytes: Uint8Array) => {
-  const { judge_run: shown, judge_run_refused: refused, node_memory: memory, node_cpus: cpus, case_ms: caseMs, judge_review: review, judge_review_refused: reviewRefused } = runRead(bytes);
+  const { judge_run: shown, judge_run_refused: refused, node_memory: memory, node_cpus: cpus, case_ms: caseMs, judge_review: review, judge_review_refused: reviewRefused, judge_diff: diff, judge_diff_refused: diffRefused } = runRead(bytes);
   return {
     ...(shown === undefined ? {} : { judge_run: shown }),
     ...(refused === undefined ? {} : { judge_run_refused: sanitized(refused) }),
@@ -61,6 +73,8 @@ export const shownRunRead = (bytes: Uint8Array) => {
     ...(caseMs === undefined ? {} : { case_ms: caseMs }),
     ...(review === undefined ? {} : { judge_review: review }),
     ...(reviewRefused === undefined ? {} : { judge_review_refused: sanitized(reviewRefused) }),
+    ...(diff === undefined ? {} : { judge_diff: { ...diff, tests: diff.tests.map((glob) => sanitized(glob)), fixtures: diff.fixtures.map((glob) => sanitized(glob)), allow: diff.allow.map((glob) => sanitized(glob)) } }),
+    ...(diffRefused === undefined ? {} : { judge_diff_refused: sanitized(diffRefused) }),
   };
 };
 

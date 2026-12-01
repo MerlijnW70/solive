@@ -4,6 +4,7 @@ import { sha256Hex } from "./encoding.js";
 import { webFetch } from "./job-specs.js";
 import { casePinsPreflight } from "./case-pins.js";
 import { runBlockPreflight } from "./run-block.js";
+import { diffBlockPreflight } from "./diff-block.js";
 import { before, guardedSend, type SendAnswer } from "./spec-fetch.js";
 import { MAX_SPEC_BYTES, type SpecFetch, SpecUnreadable } from "./spec-guard.js";
 import { MIRROR_UNUSABLE, mirrorProblem, mirrorUnusable, specMirror, SPEC_READ_MS, trimmed } from "./spec-sources.js";
@@ -74,7 +75,7 @@ export async function publishSpec(bytes: Uint8Array, options: PublishSpecOptions
   const sha256 = await sha256Hex(bytes);
   const refused = (reason: string): SpecPublished => ({ published: false, sha256, reason });
   const sealed = isSealed(bytes);
-  const unrunnable = sealed || bytes.length > MAX_SPEC_BYTES ? undefined : (runBlockPreflight(bytes) ?? casePinsPreflight(bytes));
+  const unrunnable = sealed || bytes.length > MAX_SPEC_BYTES ? undefined : (runBlockPreflight(bytes) ?? casePinsPreflight(bytes) ?? diffBlockPreflight(bytes));
   if (unrunnable !== undefined) {
     return refused(`${unrunnable}; ${RUN_BLOCK_UNJUDGEABLE}`);
   }
