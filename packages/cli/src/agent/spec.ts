@@ -50,7 +50,7 @@ export const judgeRunFields = {
         tests: list(text("a glob of test files: untrusted, with hidden characters reduced"), MAX_DIFF_GLOBS, "the globs that name the test files the judge guards"),
         fixtures: list(text("a glob of fixture files: untrusted, with hidden characters reduced"), MAX_DIFF_GLOBS, "the globs of files the work must not change"),
         allow: list(text("a glob where removals are intended: untrusted, with hidden characters reduced"), MAX_DIFF_GLOBS, "the globs whose findings never fail the work"),
-        on_weakening: choice(ON_WEAKENING, "fail: a finding outside allow, other than expectation_changed, fails the work before its check runs; report: findings are only reported"),
+        on_weakening: choice(ON_WEAKENING, "fail: a finding outside allow, other than expectation_changed, test_skip_new or fixture_tightened, fails the work before its check runs; report: findings are only reported"),
       },
       "present when the spec has a judge-diff block: the work is a git format-patch, and the judge reports every change in it that weakens the tests",
     ),

@@ -351,7 +351,7 @@ export type GuardFinding = { code: string; file: string; line: number; allowed: 
 
 export type GuardFacts = { onWeakening: "report" | "fail"; findings: readonly GuardFinding[] } | { unreadable: string } | { fault: string };
 
-export const INFORMATION_ONLY = "expectation_changed";
+export const INFORMATION_ONLY: readonly string[] = ["expectation_changed", "test_skip_new", "fixture_tightened"];
 
 export const patchUnreadable = (why: string): string => `the work is not a git format-patch the spec's judge-diff block can read: ${why}`;
 
@@ -360,7 +360,7 @@ export const weakened = (finding: GuardFinding): string =>
 
 export const guardFault = (why: string): string => `the judge's own patch reader failed (${why}), so this is no verdict on the work`;
 
-export const failingFinding = (findings: readonly GuardFinding[]): GuardFinding | undefined => findings.find((finding) => !finding.allowed && finding.code !== INFORMATION_ONLY);
+export const failingFinding = (findings: readonly GuardFinding[]): GuardFinding | undefined => findings.find((finding) => !finding.allowed && !INFORMATION_ONLY.includes(finding.code));
 
 export function guardOutcome(facts: GuardFacts): Outcome | undefined {
   if ("fault" in facts) {

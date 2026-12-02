@@ -20,6 +20,7 @@ import { cli, DOMAIN, h, runtime, world } from "./harness.js";
 import { approved } from "./approved.js";
 import { job } from "./judge-kit.js";
 import { fileDiff, gone, patchOf, put } from "./diff-kit.js";
+import { NEW_GPU_TEST } from "./diff-real.js";
 
 type Json = Record<string, unknown> & { [key: string]: any };
 
@@ -31,6 +32,7 @@ const REPORT = block({ tests: ["test/**"] });
 const WEAK = patchOf(
   fileDiff("test/sum.test.ts", ['it("adds", () => {', gone("  expect(sum(1, 2)).toBe(3);"), put("  expect(sum(1, 2)).toBeDefined();"), "});"]),
   fileDiff("test/pi.test.ts", [gone("  expect(pi()).toBeCloseTo(3.14159, 5);"), put("  expect(pi()).toBeCloseTo(3.14159, 1);")]),
+  NEW_GPU_TEST,
 );
 const SPEC_URL = "https://" + "spec.example.org/" + "d".repeat(32) + ".md";
 const REPORT_URL = "https://" + "spec.example.org/" + "r".repeat(32) + ".md";
@@ -113,7 +115,7 @@ describe("the MCP tools under a judge-diff block", () => {
     expect(judged).toMatchObject({ verdict: "fail", sha256: sha(WEAK), sent: false, next: JUDGED_GUARD_FAIL, fail_receipt: expect.any(String) });
     expect(judged).not.toHaveProperty("cases");
     expect(JSON.stringify(judged["diff"]["findings"])).toBe(JSON.stringify(fromJudge["findings"]));
-    expect(judged["diff"]["findings"].map((finding: Json) => finding["code"])).toEqual(["assertion_weakened", "tolerance_widened"]);
+    expect(judged["diff"]["findings"].map((finding: Json) => finding["code"])).toEqual(["assertion_weakened", "tolerance_widened", "test_skip_new"]);
     expect(judged["diff"]["reason"]).toBe(fromJudge["reason"]);
     expect(judged["reason"]).toBe(fromJudge["reason"]);
     expect(status(intent)).toBe(IntentStatus.Open);

@@ -16,12 +16,15 @@ import { announced, keyed } from "./announce.js";
 import { cli, funded, h, HOME, NOW, runtime, transport, world } from "./harness.js";
 import { job, type Job, status, WORK_URL } from "./judge-kit.js";
 import { fileDiff, gone, patchOf, put } from "./diff-kit.js";
+import { LIMIT_REMOVED, NEW_GPU_TEST } from "./diff-real.js";
 
 const sha = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const block = (fields: object | string) => `# Fix the sum\n\nMake sum add.\n\n\`\`\`${DIFF_FENCE}\n${typeof fields === "string" ? fields : JSON.stringify(fields)}\n\`\`\`\n`;
 const FAIL = block({ tests: ["test/**"], allow: ["test/legacy/**"], on_weakening: "fail" });
 const REPORT = block({ tests: ["test/**"] });
 const WEAK = patchOf(fileDiff("src/sum.ts", [gone("export const sum = (a, b) => a - b;"), put("export const sum = (a, b) => a + b;")]), fileDiff("test/sum.test.ts", ['it("adds", () => {', gone("  expect(sum(1, 2)).toBe(3);"), "});"]));
+const TIGHT = block({ tests: ["test/**"], fixtures: ["scripts/lib/file-limits.ts"], on_weakening: "fail" });
+const TIGHTENED = patchOf(LIMIT_REMOVED, NEW_GPU_TEST);
 const HONEST = patchOf(fileDiff("src/sum.ts", [gone("export const sum = (a, b) => a - b;"), put("export const sum = (a, b) => a + b;")]), fileDiff("test/sum.test.ts", ['it("adds", () => {', put("  expect(sum(2, 2)).toBe(4);"), "});"]));
 
 type Patched = Job & { patch: string; verdict: string; marker: string };
@@ -94,6 +97,24 @@ describe("judge under a judge-diff block", () => {
       expect(ran.err, why).toContain(why);
       expect(existsSync(refused.verdict) || existsSync(refused.marker), why).toBe(false);
     }
+  });
+
+  it("runs the check under fail on a patch that only tightens, and reports fixture_tightened and test_skip_new alike through judge and judge --watch", async () => {
+    const p = await patched(TIGHT, TIGHTENED);
+    const run = await judged(p);
+    expect([run.code, run.err]).toEqual([EXIT_OK, ""]);
+    expect(run.json()).toMatchObject({ verdict: "pass", exitCode: 0, diff: { onWeakening: "fail", total: 2 } });
+    expect(run.json()["diff"]).not.toHaveProperty("reason");
+    expect(JSON.parse(findingsJson(run.json())).map((finding: { code: string }) => finding.code)).toEqual(["fixture_tightened", "test_skip_new"]);
+    expect(existsSync(p.marker)).toBe(true);
+    const w = await patched(TIGHT, TIGHTENED);
+    h.specPages.set(WORK_URL, TIGHTENED);
+    const out: string[] = [];
+    const rt = { ...runtime({ "judge.json": w.judge }), sleep: async () => false };
+    const watched = await main(["judge", "--keypair", "judge.json", "--owner", w.w.owner.address, "--nonce", "0", "--spec", w.spec, "--run", "true", "--sandbox", "none", "--i-trust-this-work", "--watch"], rt, { out: (t) => out.push(t), err: () => undefined });
+    expect(watched).toBe(EXIT_OK);
+    const line = out.map((one) => JSON.parse(one) as Record<string, unknown>).find((one) => one["verdict"] === "pass");
+    expect(findingsJson(line ?? {})).toBe(findingsJson(run.json()));
   });
 
   it("gives byte-identical findings through judge, judge --watch and a committee member's judge", async () => {

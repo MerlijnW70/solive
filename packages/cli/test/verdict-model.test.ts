@@ -438,7 +438,7 @@ const OUTCOME_ROWS: Record<string, Ruling | Refusal> = {
   "an engine ends non-zero, writes no readable verdict, answers the wrong number of cases, or reports a fault of its own (`engine`)": engineOutcome(ENGINE, { total: 2, passed: 1, faults: 1 }),
   "every engine that ran answered every case": engineOutcome(ENGINE, { total: 2, passed: 2 }),
   "one engine fails a case while another is infra": combine([infra("late") as Ruling, engineOutcome(ENGINE, { total: 2, passed: 1 })]),
-  "a `judge-diff` block says `\"fail\"` and the delivered patch holds a finding outside `allow` other than `expectation_changed`; no check runs": guardOutcome({ onWeakening: "fail", findings: [{ code: "assertion_removed", file: "test/a.test.ts", line: 1, allowed: false }] }) as Ruling,
+  "a `judge-diff` block says `\"fail\"` and the delivered patch holds a finding outside `allow` other than `expectation_changed`, `test_skip_new` or `fixture_tightened`; no check runs": guardOutcome({ onWeakening: "fail", findings: [{ code: "assertion_removed", file: "test/a.test.ts", line: 1, allowed: false }] }) as Ruling,
   "a `judge-diff` block, under either policy, and the work is no patch the reader can read, holds more than `MAX_PATCH_BYTES` bytes or `MAX_PATCH_LINES` lines, or is a directory that does not hold exactly one file; no check runs": guardOutcome({ unreadable: "a hunk ends early" }) as Ruling,
   "a `judge-diff` block, and the judge's own patch reader throws, a fault the work cannot cause; no check runs": guardOutcome({ fault: "reader bug" }) as Ruling,
   "a malformed `judge-diff` block": refusedBy(new DiffBlockRefused("the spec has 2 judge-diff blocks; it may have one")),

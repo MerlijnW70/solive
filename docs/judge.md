@@ -297,10 +297,12 @@ The work is then one `git format-patch` file, or a directory that holds exactly 
 | `assertion_weakened` | an assertion replaced in the same hunk only by one of a lower tier, such as `toBe(1)` by `toBeGreaterThan(0)` |
 | `tolerance_widened` | a tolerance made looser: `toBeCloseTo` digits, `approx` `rel` or `abs`, `isclose`, `assertAlmostEqual`, `assert_allclose`, the `epsilon` of the Rust `approx` macros, or the bound of an `abs()` comparison |
 | `timeout_raised` | a test, suite or wait timeout raised, or one removed so the test may run longer |
-| `test_skipped` | `.skip`, `.only`, `.todo`, `skipIf`, `xit`, `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip` or another skip marker added |
+| `test_skipped` | `.skip`, `.only`, `.todo`, `skipIf`, `xit`, `#[ignore]`, `@pytest.mark.skip`, `@unittest.skip` or another skip marker added to a test that existed before the patch, or an unconditional skip such as `describe.skip` at the top level of a file |
+| `test_skip_new` | a skip added inside a test file the patch creates, or inside a test case it adds to an existing file; information only, since it removes no coverage that existed |
 | `test_deleted` | a test file deleted or moved out of `tests`, or a test case removed |
 | `expectation_changed` | an expected literal in an assertion changed; information only, it never fails the work by itself |
-| `fixture_changed` | a file under `fixtures` added, changed, renamed or deleted |
+| `fixture_changed` | a file under `fixtures` added, changed, renamed or deleted, where an entry was added, a limit raised or the change cannot be classified |
+| `fixture_tightened` | a key-value file under `fixtures` (JSON, a JS or TS object literal, TOML) only lost entries or lowered limits; information only, it never fails the work |
 
 The rules read JavaScript and TypeScript tests for vitest, jest and node:test, Rust tests and Python tests for pytest and unittest. `packages/cli/src/diff-rules.ts` names every pattern and the tiers of assertion strength, strongest first:
 
@@ -309,15 +311,17 @@ The rules read JavaScript and TypeScript tests for vitest, jest and node:test, R
 - Rust: `assert_eq!`, `assert_ne!`; then `assert!`; then `debug_assert!`, which release builds skip.
 - Python: `assertEqual`, `assertAlmostEqual`, `assert a == b`; then `assertIn`, `assertGreater`, `assert a < b`; then `assertIsNotNone`, `assertTrue` and a bare `assert x`.
 
-A swap within a tier or to a stronger tier is no finding. A test file in another language gets only `test_deleted` and `fixture_changed`.
+A swap within a tier or to a stronger tier is no finding. A test file in another language gets only `test_deleted`, `fixture_changed` and `fixture_tightened`.
 
-The hirer chooses what a finding does. `"on_weakening": "report"`, the default, keeps the outcome of the check and reports the findings beside it. `"fail"` fails the work, before its check runs, on the first finding outside `allow` that is not `expectation_changed`.
+`packages/cli/src/fixture-rules.ts` compares the changed entries of a fixtures file by key, one entry per line. An entry removed outright, or a limit lowered in a field whose direction `LIMIT_FIELDS` names (`seconds`, `timeout`, `tolerance`, `max_*`, `limit`, each looser when higher), makes the file `fixture_tightened` when nothing else changed; any other change keeps it `fixture_changed`.
+
+The hirer chooses what a finding does. `"on_weakening": "report"`, the default, keeps the outcome of the check and reports the findings beside it. `"fail"` fails the work, before its check runs, on the first finding outside `allow` that is not `expectation_changed`, `test_skip_new` or `fixture_tightened`.
 
 The verdict's `diff` holds `onWeakening`, the first `MAX_FINDINGS` findings in patch order, the `total`, and the `reason` when the block decided the verdict. Each finding has a `code`, the `file`, the `line`, the `removed` and `added` lines cut short, and `allowed`. `judge`, `judge --watch`, a committee member's `judge` and `solive_wallet_judge_work` report the same findings in the same order.
 
 | Exit code | Ending | What happened | Message |
 | --- | --- | --- | --- |
-| 1 | fail | under `"fail"`, a finding outside `allow` other than `expectation_changed` | `the patch weakens the tests the spec's judge-diff block guards: <code> in <file> at line <line>` |
+| 1 | fail | under `"fail"`, a finding outside `allow` other than `expectation_changed`, `test_skip_new` or `fixture_tightened` | `the patch weakens the tests the spec's judge-diff block guards: <code> in <file> at line <line>` |
 | 1 | fail | the work is no patch the judge can read, holds more than `MAX_PATCH_BYTES` bytes or `MAX_PATCH_LINES` lines, or is a directory that does not hold exactly one file | `the work is not a git format-patch the spec's judge-diff block can read: <why>` |
 | 75 | infra | the judge's own patch reader failed, which is no verdict on the work | `the judge's own patch reader failed (<why>)` |
 | 78 | refused | the block has an unknown or repeated field, a bad glob, a bad `on_weakening`, a second `judge-diff` block or a `judge-cases` block beside it | `the spec's judge-diff block ...; nothing was run or paid` |

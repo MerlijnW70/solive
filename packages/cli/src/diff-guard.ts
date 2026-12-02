@@ -3,10 +3,12 @@ import { anyGlobMatches, type DiffGlobs, diffGlobsOf, type DiffPins, type OnWeak
 import { JudgeRefused } from "./judge-errors.js";
 import { type FileChange, type Hunk, type Patch, PatchUnreadable, readPatch } from "./patch-reader.js";
 import { assertionOf, isCode, isOpener, isSkip, type KnobCode, knobsOf, type Knobs, type Language, languageOf, loosened, normalized } from "./diff-rules.js";
+import { newCaseLines, wholeSkip } from "./diff-skips.js";
+import { fixtureCode } from "./fixture-rules.js";
 import { sanitized } from "./untrusted-text.js";
 import { type GuardFacts, guardOutcome, type Outcome } from "./verdict-model.js";
 
-export const FINDING_CODES = ["assertion_removed", "assertion_weakened", "tolerance_widened", "timeout_raised", "test_skipped", "test_deleted", "expectation_changed", "fixture_changed"] as const;
+export const FINDING_CODES = ["assertion_removed", "assertion_weakened", "tolerance_widened", "timeout_raised", "test_skipped", "test_skip_new", "test_deleted", "expectation_changed", "fixture_changed", "fixture_tightened"] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
 
@@ -52,7 +54,7 @@ function knobFindings(language: Language, removed: Item, added: Item, before: Kn
   return found;
 }
 
-export function hunkFindings(language: Language, hunk: Hunk): Raw[] {
+export function hunkFindings(language: Language, hunk: Hunk, created: boolean): Raw[] {
   const code = (kind: "removed" | "added"): Item[] =>
     hunk.lines.filter((line) => line.kind === kind && isCode(language, line.text)).map((line) => ({ text: line.text.replace(/\r$/, ""), line: (kind === "removed" ? line.old : line.new) ?? 0 }));
   const moved = code("added");
@@ -87,8 +89,9 @@ export function hunkFindings(language: Language, hunk: Hunk): Raw[] {
     }
   }
   const skipped = removed.filter((item) => isSkip(language, item.text)).length;
+  const fresh = newCaseLines(language, hunk, created);
   for (const item of added.filter((one) => isSkip(language, one.text)).slice(skipped)) {
-    found.push({ code: "test_skipped", line: item.line, removed: [], added: [item] });
+    found.push({ code: fresh.has(item.line) && !wholeSkip(language, item.text) ? "test_skip_new" : "test_skipped", line: item.line, removed: [], added: [item] });
   }
   const opened = added.filter((item) => isOpener(language, item.text)).length;
   for (const item of removed.filter((one) => isOpener(language, one.text)).slice(opened)) {
@@ -108,7 +111,7 @@ function fileFindings(file: FileChange, globs: DiffGlobs): Finding[] {
   if (matches(file.oldPath, globs.fixtures) || matches(file.newPath, globs.fixtures)) {
     const removed = changedLines(file, "removed");
     const added = changedLines(file, "added");
-    raws.push({ file: name, raw: { code: "fixture_changed", line: added[0]?.line ?? removed[0]?.line ?? 0, removed, added } });
+    raws.push({ file: name, raw: { code: fixtureCode(file), line: added[0]?.line ?? removed[0]?.line ?? 0, removed, added } });
   }
   const oldTest = matches(file.oldPath, globs.tests);
   const newTest = matches(file.newPath, globs.tests);
@@ -118,7 +121,7 @@ function fileFindings(file: FileChange, globs: DiffGlobs): Finding[] {
   const language = file.newPath === null ? undefined : languageOf(file.newPath);
   if (newTest && language !== undefined) {
     for (const hunk of file.hunks) {
-      raws.push(...hunkFindings(language, hunk).map((raw) => ({ file: name, raw })));
+      raws.push(...hunkFindings(language, hunk, file.oldPath === null).map((raw) => ({ file: name, raw })));
     }
   }
   return raws.map(({ file: at, raw }) => ({ code: raw.code, file: sanitized(at, FINDING_LINE_CHARS), line: raw.line, removed: shown(raw.removed), added: shown(raw.added), allowed }));
